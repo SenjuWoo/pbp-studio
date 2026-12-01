@@ -105,6 +105,7 @@ drawing); treat it as a fallback.
 | Need | Command |
 |---|---|
 | Start the app (browser UI) | `START.bat` (or `python app/server.py`; `--no-browser` to skip opening a tab) |
+| Version or usage, then exit (no setup, no browser) | `START.bat --version` / `START.bat --help` (same flags on `app/server.py`) |
 | One character from the command line, no browser | `py -3 tools/bench.py klein --design "your text" [--master design.png] [--seed 5] [--out DIR]` |
 | The settings sweeps behind docs/TUNING.md | `py -3 tools/tune.py master sampler` |
 | Offline tests (fake SwarmUI, synthetic template) | `python -m pytest` |

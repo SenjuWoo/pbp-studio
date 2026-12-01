@@ -22,9 +22,8 @@ import numpy as np
 
 from regions import REGIONS, TEMPLATE_SIZE
 from magics import magic_number
+from version import APP_NAME, APP_VERSION  # noqa: F401  (re-exported for server/tools)
 
-APP_NAME = "PBP-Studio"
-APP_VERSION = "0.9.3"
 APP_DATA = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / APP_NAME
 SETTINGS_FILE = APP_DATA / "settings.json"
 TEMPLATE_CACHE = APP_DATA / "template" / "painting.png"

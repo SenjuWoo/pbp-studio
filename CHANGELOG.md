@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.4 - files under a packaged host, and --help / --version
+- **Files the app just wrote stay readable when it runs under a packaged (MSIX) Windows app.** Such a host
+  redirects every new file under `%LOCALAPPDATA%` into `%LOCALAPPDATA%\Packages\<app>\LocalCache\Local\...`,
+  so an uploaded master or a job image resolved outside the app data folder and the file guard answered
+  HTTP 403 (and *Open folder* refused it). The server now writes a probe file into the data folder once,
+  learns where new files really land and allows that folder too; `..`, junctions and outside paths are still
+  refused. New tests simulate the redirect, try a junction escape and run the master-upload check through the
+  server's own guard; the guard suite records a refused read as a failed check instead of crashing.
+- **`--help` and `--version` print and exit.** `START.bat` forwarded no arguments, so any flag started the app
+  and opened the browser. It now passes them to `app/server.py`, which parses them before loading the engine:
+  `--help` / `-h` and `--version` / `-V` answer without the first-run setup, a server or a browser tab, and an
+  unknown flag exits with a usage error. The version lives in `app/version.py`.
+
 ## 0.9.3 - template fix and a locked-down local server
 - **The official template is accepted.** The template check wanted the first head box to be white, but the
   official `painting.png` leaves the draw boxes transparent, so every download ended in

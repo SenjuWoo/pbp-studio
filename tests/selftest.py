@@ -162,7 +162,6 @@ def test_export_writes_painting_and_xml():
 
 def test_master_upload_is_validated_and_stored_as_png():
     import base64
-    import engine
     import server
 
     buf = io.BytesIO()
@@ -171,7 +170,9 @@ def test_master_upload_is_validated_and_stored_as_png():
     path = Path(server.save_master(url)["path"])
     try:
         assert path.suffix == ".png" and Image.open(path).size == (40, 30)
-        assert path.resolve().is_relative_to(engine.APP_DATA.resolve())
+        # the same guard the server applies to /api/file, so a packaged-app redirect of new
+        # files under %LOCALAPPDATA% cannot make a just-written master unreadable
+        assert server.contained(path, server.allowed_roots()) is not None, (path, server.allowed_roots())
     finally:
         path.unlink(missing_ok=True)
     try:
@@ -180,6 +181,81 @@ def test_master_upload_is_validated_and_stored_as_png():
         assert "not a readable image" in str(e)
     else:
         raise AssertionError("garbage must be rejected")
+
+
+def test_data_roots_follow_a_packaged_app_redirect():
+    r"""Packaged (MSIX) hosts redirect new files under %LOCALAPPDATA% to Packages\<app>\LocalCache.
+    A file the app just wrote then resolves outside realpath(APP_DATA); the guard must still accept it,
+    and must still refuse everything else."""
+    import server
+
+    real_realpath = os.path.realpath
+    with tempfile.TemporaryDirectory() as d:
+        root = os.path.join(d, "Local", "PBP-Studio")
+        cache = os.path.join(d, "Packages", "Host_x", "LocalCache", "Local", "PBP-Studio")
+        os.makedirs(root)
+        os.makedirs(cache)
+        root_key = os.path.normcase(real_realpath(root))
+
+        def redirected(p):
+            # simulate the redirect: the folder itself resolves in place, anything new inside it in the cache
+            full = real_realpath(p)
+            if os.path.normcase(full).startswith(root_key + os.sep):
+                return os.path.join(cache, full[len(root_key) + 1:])
+            return full
+
+        os.path.realpath = redirected
+        try:
+            server._data_roots.pop(os.path.normcase(os.path.abspath(root)), None)
+            roots = server.data_roots(root)
+            new_file = os.path.join(root, "master", "x.png")
+            assert server.contained(new_file, [Path(real_realpath(root))]) is None, "old behaviour: refused"
+            assert [os.path.normcase(str(r)) for r in roots] == [root_key, os.path.normcase(cache)], roots
+            assert server.contained(new_file, roots) == os.path.join(cache, "master", "x.png")
+            assert server.contained(os.path.join(d, "elsewhere.png"), roots) is None
+            assert server.contained(os.path.join(root, "..", "elsewhere.png"), roots) is None
+            assert server.contained(cache + "_evil" + os.sep + "x.png", roots) is None, "folder boundary"
+        finally:
+            os.path.realpath = real_realpath
+            server._data_roots.pop(os.path.normcase(os.path.abspath(root)), None)
+        assert not [f for f in os.listdir(root) if f.startswith(".pbp-probe-")], "probe file left behind"
+
+
+def test_junction_inside_data_root_cannot_escape():
+    if os.name != "nt":
+        return
+    import _winapi
+    import server
+
+    with tempfile.TemporaryDirectory() as d:
+        root, outside = os.path.join(d, "root"), os.path.join(d, "outside")
+        os.makedirs(root)
+        os.makedirs(outside)
+        Path(outside, "secret.txt").write_text("x")
+        _winapi.CreateJunction(outside, os.path.join(root, "link"))
+        try:
+            roots = server.data_roots(root)
+            assert server.contained(os.path.join(root, "link", "secret.txt"), roots) is None
+        finally:
+            os.rmdir(os.path.join(root, "link"))
+            server._data_roots.pop(os.path.normcase(os.path.abspath(root)), None)
+
+
+def test_cli_help_and_version_print_and_exit():
+    """--help / --version answer on stdout and exit 0 without starting the server or a browser."""
+    import subprocess
+
+    srv = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "server.py")
+    env = {**os.environ, "PBP_PORT": "1"}  # a server start would fail loudly on port 1
+    v = subprocess.run([sys.executable, srv, "--version"], capture_output=True, text=True, timeout=30, env=env)
+    assert v.returncode == 0 and v.stdout.strip().startswith("PBP-Studio "), (v.returncode, v.stdout, v.stderr)
+    import version
+    assert v.stdout.strip() == f"PBP-Studio {version.APP_VERSION}"
+    h = subprocess.run([sys.executable, srv, "--help"], capture_output=True, text=True, timeout=30, env=env)
+    assert h.returncode == 0 and "usage: pbp-studio" in h.stdout and "--no-browser" in h.stdout, h.stdout
+    assert "serving at" not in h.stdout + v.stdout
+    bad = subprocess.run([sys.executable, srv, "--bogus"], capture_output=True, text=True, timeout=30, env=env)
+    assert bad.returncode == 2 and "unrecognized arguments" in bad.stderr
 
 
 def test_list_models_returns_bare_names():

@@ -1,11 +1,13 @@
 # PBP Studio -- local web server (stdlib http.server).
 # Serves the UI, wraps the engine as a small JSON API, and streams job status +
 # live preview images to the page. Binds to 127.0.0.1 only.
+import argparse
 import json
 import os
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.parse
 import webbrowser
@@ -14,9 +16,28 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from engine import (APP_DATA, APP_NAME, APP_VERSION, Engine, load_settings, save_settings,
+from version import APP_NAME, APP_VERSION  # noqa: E402  (stdlib only)
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(
+        prog="pbp-studio",
+        description=f"{APP_NAME} {APP_VERSION}: make Castle Crashers PBP characters from a text "
+                    "description with a local AI backend. Starts the local web app on "
+                    "http://127.0.0.1:<port>/ (port from PBP_PORT, default 8777) and opens it in the browser.")
+    p.add_argument("-V", "--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
+    p.add_argument("--no-browser", action="store_true", help="start the server without opening a browser tab")
+    return p.parse_args(argv)
+
+
+if __name__ == "__main__":
+    # --help / --version / a bad flag exit here, before the engine (Pillow, numpy) is imported
+    # and before anything binds the port or opens a browser.
+    ARGS = parse_args()
+
+from engine import (APP_DATA, Engine, load_settings, save_settings,  # noqa: E402
                     find_game_dir, resolve_template, slugify)
-from magics import ui_magics, MAGIC_TABLE
+from magics import ui_magics, MAGIC_TABLE  # noqa: E402
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
@@ -37,8 +58,40 @@ _CTYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css",
            ".xml": "application/xml", ".txt": "text/plain", ".ico": "image/x-icon"}
 
 
+_data_roots = {}
+
+
+def data_roots(root=None):
+    """The real folders that hold the app data folder's files, as contained() sees them.
+
+    Normally just realpath(APP_DATA). When PBP Studio runs as a child of a packaged (MSIX) app,
+    such as an agent host, Windows redirects every new file under %LOCALAPPDATA% into
+    %LOCALAPPDATA%\\Packages\\<app>\\LocalCache\\Local\\..., so a file the app has just written
+    (an uploaded master, a job image) resolves outside realpath(APP_DATA) while older files still
+    resolve inside it. A probe file written into the folder shows where new files really land; that
+    folder is allowed too. Junctions and ".." are still caught by contained()'s realpath check."""
+    root = Path(root or APP_DATA)
+    key = os.path.normcase(os.path.abspath(root))
+    if key not in _data_roots:
+        found = [Path(os.path.realpath(root))]
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            fd, probe = tempfile.mkstemp(dir=root, prefix=".pbp-probe-")
+            os.close(fd)
+            try:
+                alias = Path(os.path.realpath(probe)).parent
+            finally:
+                os.unlink(probe)
+            if alias not in found:
+                found.append(alias)
+        except OSError:
+            pass  # read-only or missing data folder: the plain root is all there is
+        _data_roots[key] = found
+    return list(_data_roots[key])
+
+
 def allowed_roots():
-    roots = [APP_DATA.resolve(), STATIC_DIR.resolve()]
+    roots = data_roots() + [STATIC_DIR.resolve()]
     s = load_settings()
     for key in ("output_dir",):
         v = s.get(key)
@@ -313,7 +366,8 @@ def _server_answering():
         return False
 
 
-def main():
+def main(argv=None):
+    args = parse_args(argv)
     if not STATIC_DIR.exists():
         print("static/ missing next to server.py", file=sys.stderr)
         sys.exit(2)
@@ -322,7 +376,7 @@ def main():
     if _port_open():
         if _server_answering():
             print(f"{APP_NAME} is already running - opening {url}")
-            if "--no-browser" not in sys.argv:
+            if not args.no_browser:
                 webbrowser.open(url)
             return
         print(f"{APP_NAME}: port {PORT} is used by another program.\n"
@@ -347,7 +401,7 @@ def main():
               f"Set PBP_PORT to a different port and run this file again.", file=sys.stderr)
         sys.exit(2)
     print(f"{APP_NAME} {APP_VERSION} serving at {url}")
-    if "--no-browser" not in sys.argv:
+    if not args.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     try:
         httpd.serve_forever()

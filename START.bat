@@ -2,10 +2,21 @@
 rem PBP Studio launcher.
 rem Sets up a local Python environment on first run (Pillow + numpy + scipy),
 rem then starts the local web app and opens the browser. Nothing is installed system-wide.
+rem Arguments go to app\server.py: --help and --version print and exit (no setup, no browser),
+rem --no-browser starts the server without opening a tab.
 setlocal
 cd /d "%~dp0"
 
+set "PBP_META="
+for %%A in (%*) do (
+    if /i "%%~A"=="-h" set "PBP_META=1"
+    if /i "%%~A"=="--help" set "PBP_META=1"
+    if /i "%%~A"=="-V" set "PBP_META=1"
+    if /i "%%~A"=="--version" set "PBP_META=1"
+)
+
 if exist ".venv\Scripts\python.exe" goto run
+if defined PBP_META goto meta
 
 echo First run - creating a local Python environment...
 where py >nul 2>nul
@@ -26,15 +37,27 @@ echo Installing requirements (one time)...
 if not %errorlevel%==0 goto pipfail
 
 :run
-echo Starting PBP Studio - http://127.0.0.1:8777/ (close this window to stop)
-".venv\Scripts\python.exe" "app\server.py"
-goto :eof
+if not defined PBP_META echo Starting PBP Studio - http://127.0.0.1:8777/ (close this window to stop)
+".venv\Scripts\python.exe" "app\server.py" %*
+exit /b %errorlevel%
+
+:meta
+rem --help / --version need no packages: answer with any Python 3, skip the first-run setup
+where py >nul 2>nul
+if not %errorlevel%==0 goto meta_python
+py -3 "app\server.py" %*
+exit /b %errorlevel%
+:meta_python
+where python >nul 2>nul
+if not %errorlevel%==0 goto nopython
+python "app\server.py" %*
+exit /b %errorlevel%
 
 :nopython
 echo.
 echo Python 3.11+ was not found.
 echo Install it from https://www.python.org/downloads/ (tick "Add python.exe to PATH") and run this file again.
-pause
+if not defined PBP_META pause
 exit /b 1
 
 :pipfail

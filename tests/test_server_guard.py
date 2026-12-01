@@ -66,7 +66,11 @@ def main():
             f.write(b"\x89PNG\r\n\x1a\n" + b"0" * 2048)
             inside = Path(f.name)
         try:
-            checks.append(("allowed root readable", get("/api/file?p=" + urllib.parse.quote(str(inside)))[1].startswith(b"\x89PNG")))
+            try:
+                readable = get("/api/file?p=" + urllib.parse.quote(str(inside)))[1].startswith(b"\x89PNG")
+            except urllib.error.HTTPError:
+                readable = False  # a refusal is a failed check, not a crash of the whole suite
+            checks.append(("allowed root readable", readable))
         finally:
             inside.unlink(missing_ok=True)
 
