@@ -191,6 +191,7 @@ def test_data_roots_follow_a_packaged_app_redirect():
 
     real_realpath = os.path.realpath
     with tempfile.TemporaryDirectory() as d:
+        d = real_realpath(d)  # CI temp is an 8.3 short path (RUNNER~1); the guard compares long forms
         root = os.path.join(d, "Local", "PBP-Studio")
         cache = os.path.join(d, "Packages", "Host_x", "LocalCache", "Local", "PBP-Studio")
         os.makedirs(root)
