@@ -12,6 +12,8 @@
   and opened the browser. It now passes them to `app/server.py`, which parses them before loading the engine:
   `--help` / `-h` and `--version` / `-V` answer without the first-run setup, a server or a browser tab, and an
   unknown flag exits with a usage error. The version lives in `app/version.py`.
+- The server-guard test waits longer for `/api/status` and `/api/check-backend`: both probe SwarmUI, and with it
+  stopped a refused `localhost` connect can take 20 s on Windows, which broke the old 10 s limit now and then.
 
 ## 0.9.3 - template fix and a locked-down local server
 - **The official template is accepted.** The template check wanted the first head box to be white, but the

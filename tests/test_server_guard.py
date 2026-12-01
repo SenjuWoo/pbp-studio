@@ -33,8 +33,8 @@ def main():
     proc = subprocess.Popen([sys.executable, str(APP / "server.py"), "--no-browser"],
                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def get(path):
-        with urllib.request.urlopen(base + path, timeout=10) as r:
+    def get(path, timeout=10):
+        with urllib.request.urlopen(base + path, timeout=timeout) as r:
             return r.status, r.read()
 
     def code(path):
@@ -58,7 +58,8 @@ def main():
         checks.append(("ui served", st == 200 and b"<html" in body.lower() and len(body) > 4000))
         checks.append(("js served", get("/static/app.js")[0] == 200))
         checks.append(("css served", get("/static/style.css")[0] == 200))
-        checks.append(("status json", json.loads(get("/api/status")[1])["app"]["name"] == "PBP-Studio"))
+        # /api/status probes SwarmUI; with it stopped, refused localhost connects can take 20 s on Windows
+        checks.append(("status json", json.loads(get("/api/status", timeout=90)[1])["app"]["name"] == "PBP-Studio"))
 
         # a file under an allowed root is readable; anything else is refused
         APP_DATA.mkdir(parents=True, exist_ok=True)
@@ -78,7 +79,7 @@ def main():
 
         def raw(method, path, body=None, headers=None):
             """One request with exact headers (urllib would add its own Host)."""
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)  # check-backend probes SwarmUI
             data = json.dumps(body).encode() if body is not None else None
             conn.request(method, path, body=data, headers=headers or {})
             status = conn.getresponse().status
