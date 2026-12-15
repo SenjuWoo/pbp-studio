@@ -52,7 +52,9 @@ template's own artwork is not part of these images).*
 
 - Windows 10/11 and Python 3.11+ (the launcher creates a local `.venv`; nothing is installed system-wide).
 - Castle Crashers with the *Painter Boss Paradise* DLC, to load and publish the character.
-- [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) (auto-detected, auto-started on port 7801) with:
+- [SwarmUI](https://github.com/mcmonkeyprojects/SwarmUI) (auto-started on port 7801; found through
+  `SWARMUI_ROOT`, the *SwarmUI folder* setting, or a `SwarmUI` folder at the top of a local drive or one
+  folder below it) with:
   - an Anima model for the design step (developed with `woomixAnima_v15`), and
   - **Flux.2 Klein 4B fp8** for the pieces: download
     [`flux-2-klein-4b-fp8.safetensors`](https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8)
@@ -104,14 +106,17 @@ drawing); treat it as a fallback.
 
 | Need | Command |
 |---|---|
-| Start the app (browser UI) | `START.bat` (or `python app/server.py`; `--no-browser` to skip opening a tab) |
-| Version or usage, then exit (no setup, no browser) | `START.bat --version` / `START.bat --help` (same flags on `app/server.py`) |
-| One character from the command line, no browser | `py -3 tools/bench.py klein --design "your text" [--master design.png] [--seed 5] [--out DIR]` |
-| The settings sweeps behind docs/TUNING.md | `py -3 tools/tune.py master sampler` |
-| Offline tests (fake SwarmUI, synthetic template) | `python -m pytest` |
-| Self-test plus the server guard, as plain text | `python tests/selftest.py` |
+| Start the app (browser UI) | `START.bat` (`--no-browser` to skip opening a tab; the port comes from `PBP_PORT`, default 8777) |
+| Check the setup without starting anything | `START.bat --check` (`--json` for one JSON document): Python, packages, template, SwarmUI, models, game folder, each problem with its fix |
+| Version or usage, then exit (no setup, no browser) | `START.bat --version` / `START.bat --help` |
+| One character from the command line, no browser | `.venv\Scripts\python.exe tools/bench.py klein --design "your text" [--master design.png] [--seed 5] [--out DIR]` |
+| The settings sweeps behind docs/TUNING.md | `.venv\Scripts\python.exe tools/tune.py master sampler` |
+| Offline tests (fake SwarmUI, synthetic template; from a git clone) | `.venv\Scripts\python.exe -m pytest` |
+| Self-test plus the server guard, as plain text (git clone) | `.venv\Scripts\python.exe tests/selftest.py` |
 
-![Terminal: python tests/selftest.py passes all 12 self-tests (timed-out render interrupts SwarmUI, export writes painting and xml, master upload validated, settings migration, backend restart) and all 14 server guard checks, including foreign host refused, cross-site post refused, open refuses a file and traversal blocked](docs/presentation/screenshot-tests.png)
+The tools use the `.venv` that `START.bat` creates on its first run (it holds Pillow, numpy and scipy).
+
+![Terminal output of python tests/selftest.py from an earlier release: every self-test passes (timed-out render interrupts SwarmUI, export writes painting and xml, master upload validated, settings migration, backend restart) and every server guard check, including foreign host refused, cross-site post refused, open refuses a file and traversal blocked](docs/presentation/screenshot-tests.png)
 
 ## How it works
 
@@ -130,7 +135,8 @@ drawing); treat it as a fallback.
   own page (foreign `Host` or `Origin`), reads files only from its own folders, and opens or copies only
   PBP Studio folders.
 - `docs/HOW-IT-WAS-MADE.txt` - the format research and design notes; `docs/TUNING.md` - the measured sweeps.
-- `tests/` - offline tests (fake SwarmUI on a synthetic template): `python -m pytest`.
+- `tools/release.py` - builds the release zip and installs it as a runtime (keeps its `.venv`).
+- `tests/` - offline tests (fake SwarmUI on a synthetic template): `.venv\Scripts\python.exe -m pytest`.
 
 The template is never redistributed: the app uses your installed game's copy, or downloads the official one
 from `castlecrashers.com`, and caches it in `%LOCALAPPDATA%\PBP-Studio`.

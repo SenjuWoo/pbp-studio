@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.10.0 - health check, fast status with SwarmUI stopped, release tool
+- **`pbp-studio --check` (or `START.bat --check`) checks the setup without starting anything**: Python,
+  packages, template, SwarmUI, the models the chosen backend needs, the game folder and configured folders
+  that no longer exist, each problem with its fix. `--json` prints one JSON document (compact when piped,
+  under 8 KB; `--full` adds every setting). Exit 0 means the app itself is healthy (`ready` says whether
+  this PC can generate now; a stopped SwarmUI or a missing model is a warning), 1 a problem with the app
+  itself. The check never starts the server or SwarmUI and never downloads the template.
+- **A bad flag under `--json` gives one JSON envelope** on stdout (`error`, `fix`, `next`), nothing on
+  stderr, exit 2.
+- **The app's status answers in about a second with SwarmUI stopped** (it took 10-20 s). SwarmUI is
+  probed once per status with a short socket pre-probe of the loopback address instead of slow refused
+  `localhost` connects, and the model list is not requested while it is down.
+- **SwarmUI is found without a private path.** Besides `SWARMUI_ROOT`, the *SwarmUI folder* setting and the
+  user folders, the app looks for a `SwarmUI` folder at the top of each fixed local drive and one folder
+  below it. The author's own install path is gone from the code.
+- `START.bat` no longer prints a fixed `http://127.0.0.1:8777/` line before the server starts: the server
+  prints the real address (from `PBP_PORT`) once it listens, and a bad flag prints only the usage error.
+  A failed first-run setup waits for a key only when the file was double-clicked, never when called with
+  arguments.
+- `tools/release.py` builds the release zip and `SHA256SUMS.txt` (`build`), installs a release as a
+  runtime with a backup, keeping its `.venv` and checking every file by sha256 (`install`), and lists
+  runtime files that differ from a checkout (`drift`). The release zip now also ships `tools/`, which the
+  README's commands use.
+- README: the `tools/` and test commands use the app's `.venv` Python (system Python has no Pillow), the
+  self-test screenshot caption no longer claims an old test count, and `--check` is listed.
+- New `AGENTS.md` (the agent guide: commands, exit codes, rules, release) and a repository test that keeps
+  public text free of machine paths and checks that everything the docs name ships.
+- CI tests Python 3.11, 3.12, 3.13 and 3.14 and installs pytest from `requirements-dev.txt`.
+
 ## 0.9.4 - files under a packaged host, and --help / --version
 - **Files the app just wrote stay readable when it runs under a packaged (MSIX) Windows app.** Such a host
   redirects every new file under `%LOCALAPPDATA%` into `%LOCALAPPDATA%\Packages\<app>\LocalCache\Local\...`,
