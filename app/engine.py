@@ -10,10 +10,12 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -32,14 +34,39 @@ OFFICIAL_TEMPLATE_URL = "https://www.castlecrashers.com/PBP/painting.png"
 DEFAULT_MODEL = "woomixAnima_v15"
 CONTROLNET_MODEL = "anima-lllite-lineart-1.safetensors"   # Anima LLLite lineart, locks the template pose
 SWARM_URL_DEFAULT = "http://localhost:7801"
-SWARM_ROOT_CANDIDATES = [
-    os.environ.get("SWARMUI_ROOT", ""),
-    r"S:\Misc\SwarmUI",
-    str(Path(os.environ.get("LOCALAPPDATA", "")) / "SwarmUI"),
-    r"C:\SwarmUI",
-    r"D:\SwarmUI",
-    r"S:\SwarmUI",
-]
+SWARM_EXE = Path("src") / "bin" / "live_release" / "SwarmUI.exe"
+
+
+def swarm_root_candidates(drives=None):
+    """Where a SwarmUI install may live, in probe order: SWARMUI_ROOT, the user's folders, then
+    <drive>:\\SwarmUI and <drive>:\\<folder>\\SwarmUI on every fixed local drive (one level deep, so
+    an install under a tools folder is found without a configured path). Network and removable
+    drives are skipped: listing them can stall."""
+    out = [os.environ.get("SWARMUI_ROOT", ""),
+           str(Path(os.environ.get("LOCALAPPDATA", "")) / "SwarmUI"),
+           str(Path.home() / "SwarmUI")]
+    for d in (fixed_drives() if drives is None else drives):
+        out.append(os.path.join(d, "SwarmUI"))
+        try:
+            with os.scandir(d) as it:
+                subs = sorted(e.path for e in it if e.is_dir(follow_symlinks=False))
+        except OSError:
+            continue
+        out.extend(os.path.join(s, "SwarmUI") for s in subs)
+    return [c for c in out if c]
+
+
+def fixed_drives():
+    """Root folders of the fixed local drives ("C:\\", ...); none off Windows."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    import string
+
+    k32 = ctypes.windll.kernel32
+    mask = k32.GetLogicalDrives()
+    roots = [f"{c}:\\" for i, c in enumerate(string.ascii_uppercase) if mask >> i & 1]
+    return [r for r in roots if k32.GetDriveTypeW(r) == 3]  # DRIVE_FIXED
 
 
 # ---------------------------------------------------------------- settings
@@ -131,9 +158,10 @@ def _valid_template(path: Path):
         return False
 
 
-def resolve_template(settings=None):
+def resolve_template(settings=None, download=True):
     """Return (path, source) for a valid 2048x2048 template; downloads the official one into
-    the app cache if neither a configured path nor the game install has it. Never bundled/redistributed."""
+    the app cache if neither a configured path nor the game install has it (download=False raises
+    instead). Never bundled/redistributed."""
     settings = settings or load_settings()
     p = settings.get("template_path")
     if p and _valid_template(Path(p)):
@@ -145,6 +173,9 @@ def resolve_template(settings=None):
             return gp, "game install"
     if _valid_template(TEMPLATE_CACHE):
         return TEMPLATE_CACHE, "app cache"
+    if not download:
+        raise RuntimeError("No template yet: the app downloads the official one on first use, or set the "
+                           "game folder (or a painting.png copy) in the settings.")
     TEMPLATE_CACHE.parent.mkdir(parents=True, exist_ok=True)
     tmp = TEMPLATE_CACHE.with_suffix(".download")
     try:
@@ -215,13 +246,33 @@ class SwarmClient:
         raise RuntimeError(f"AI backend never became ready ({last})")
 
     def _find_root(self):
-        for c in SWARM_ROOT_CANDIDATES:
-            if c and (Path(c) / "src" / "bin" / "live_release" / "SwarmUI.exe").exists():
-                return c
+        for c in swarm_root_candidates():
+            try:
+                if (Path(c) / SWARM_EXE).exists():
+                    return c
+            except OSError:
+                continue
         return ""
 
     # --- lifecycle -------------------------------------------------
+    def port_open(self, timeout=0.5):
+        """Fast socket pre-probe of the SwarmUI port. A refused connect to "localhost" costs 2-4 s on
+        Windows (::1, then 127.0.0.1, each retried), so loopback is probed directly and briefly."""
+        parts = urllib.parse.urlsplit(self.url)
+        host = (parts.hostname or "127.0.0.1").lower()
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        hosts = ["127.0.0.1", "::1"] if host == "localhost" else [host]
+        for h in hosts:
+            try:
+                with socket.create_connection((h, port), timeout=timeout):
+                    return True
+            except OSError:
+                continue
+        return False
+
     def is_up(self, timeout=3.0):
+        if not self.port_open():
+            return False
         try:
             self._post("/API/GetNewSession", {}, timeout=timeout)
             return True
@@ -419,29 +470,35 @@ class Engine:
         self.job = None
 
     # --- helpers ---------------------------------------------------
-    def status(self):
+    def status(self, download=True):
+        """Everything the page header (and `--check`) shows. SwarmUI is probed once: while it is
+        down nothing else waits on it. download=False never fetches the official template."""
         template = {"ok": False, "path": "", "source": ""}
         try:
-            p, src = resolve_template(self.settings)
+            p, src = resolve_template(self.settings, download=download)
             self.template_path, self.template_source = p, src
             template = {"ok": True, "path": str(p), "source": src}
         except Exception as e:
             template["error"] = str(e)
         game = self.settings.get("game_dir") or find_game_dir()
+        up = self.swarm.is_up()
         return {
             "app": {"name": APP_NAME, "version": APP_VERSION},
-            "swarm": {"url": self.swarm.url, "up": self.swarm.is_up(), "root": self.swarm.root},
-            "models": self._installed_models(),
+            "swarm": {"url": self.swarm.url, "up": up, "root": self.swarm.root},
+            "models": self._installed_models(up),
             "template": template,
             "game_dir": game,
             "pbp_local": str(Path(game) / "data" / "pbplocal") if game else "",
             "settings": self.settings,
         }
 
-    def _installed_models(self):
-        """Which backends can run right now: {klein, qwen, anima: bool}; empty while SwarmUI is down."""
+    def _installed_models(self, up=True):
+        """Which backends can run right now: {klein, qwen, anima: bool}; empty while SwarmUI is down
+        (no request at all then: each refused connect costs seconds on Windows)."""
         import pipeline
 
+        if not up:
+            return {}
         try:
             have = set(self.swarm.list_models())
         except Exception:

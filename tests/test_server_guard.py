@@ -58,8 +58,13 @@ def main():
         checks.append(("ui served", st == 200 and b"<html" in body.lower() and len(body) > 4000))
         checks.append(("js served", get("/static/app.js")[0] == 200))
         checks.append(("css served", get("/static/style.css")[0] == 200))
-        # /api/status probes SwarmUI; with it stopped, refused localhost connects can take 20 s on Windows
+        # the first /api/status may download the official template (a clean CI machine has none)
         checks.append(("status json", json.loads(get("/api/status", timeout=90)[1])["app"]["name"] == "PBP-Studio"))
+        # after that it probes SwarmUI once with a short socket pre-probe, so it answers in seconds even with
+        # SwarmUI stopped (it used to wait on refused localhost connects for 10-20 s)
+        t0 = time.monotonic()
+        get("/api/status", timeout=20)
+        checks.append(("status fast", time.monotonic() - t0 < 8))
 
         # a file under an allowed root is readable; anything else is refused
         APP_DATA.mkdir(parents=True, exist_ok=True)
@@ -79,7 +84,7 @@ def main():
 
         def raw(method, path, body=None, headers=None):
             """One request with exact headers (urllib would add its own Host)."""
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)  # check-backend probes SwarmUI
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)  # check-backend probes SwarmUI
             data = json.dumps(body).encode() if body is not None else None
             conn.request(method, path, body=data, headers=headers or {})
             status = conn.getresponse().status
