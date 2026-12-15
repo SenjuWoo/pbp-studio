@@ -13,9 +13,10 @@ output/
 Thumbs.db
 desktop.ini
 
-# Dev-only state file and test outputs
+# Dev-only state file, test outputs and release builds (tools/release.py build)
 STATE.md
 tests/_out/
+dist/
 
 # Third-party workshop art + the local PKTB decoder: never publish
 reference/
