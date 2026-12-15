@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import urllib.parse
+import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,22 +19,146 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from version import APP_NAME, APP_VERSION  # noqa: E402  (stdlib only)
 
+CHECK_NEXT = "pbp-studio --check --json"
+USAGE_FIX = "valid flags: --check [--json] [--full], --no-browser, --version, --help"
+
+
+def emit_json(obj):
+    """One JSON document on stdout: compact for a pipe or file, indented for a person at a terminal."""
+    tty = sys.stdout.isatty()
+    print(json.dumps(obj, indent=2 if tty else None, separators=None if tty else (",", ":")))
+
+
+class _Parser(argparse.ArgumentParser):
+    json_mode = False
+
+    def error(self, message):
+        if self.json_mode:
+            # an agent asked for JSON: one envelope on stdout, nothing on stderr, exit 2
+            emit_json({"ok": False, "error": message, "fix": USAGE_FIX, "next": CHECK_NEXT})
+            sys.exit(2)
+        super().error(message)
+
 
 def parse_args(argv=None):
-    p = argparse.ArgumentParser(
+    argv = sys.argv[1:] if argv is None else list(argv)
+    p = _Parser(
         prog="pbp-studio",
         description=f"{APP_NAME} {APP_VERSION}: make Castle Crashers PBP characters from a text "
                     "description with a local AI backend. Starts the local web app on "
-                    "http://127.0.0.1:<port>/ (port from PBP_PORT, default 8777) and opens it in the browser.")
+                    "http://127.0.0.1:<port>/ (port from PBP_PORT, default 8777) and opens it in the browser.",
+        epilog="exit codes: 0 ok (--check: the app itself is healthy; read 'ready' and 'warnings' for this PC), "
+               "1 --check found a problem with the app itself, 2 usage error or the port is taken")
+    p.json_mode = "--json" in argv
     p.add_argument("-V", "--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
     p.add_argument("--no-browser", action="store_true", help="start the server without opening a browser tab")
-    return p.parse_args(argv)
+    p.add_argument("--check", action="store_true",
+                   help="health check without starting the server: Python, packages, template, SwarmUI, models, "
+                        "game folder; never downloads or starts anything")
+    p.add_argument("--json", action="store_true", help="with --check: one JSON document on stdout")
+    p.add_argument("--full", action="store_true", help="with --check: include every setting")
+    args = p.parse_args(argv)
+    if (args.json or args.full) and not args.check:
+        p.error("--json and --full go with --check")
+    if args.check and args.no_browser:
+        p.error("--check does not start the server; drop --no-browser")
+    return args
+
+
+# settings an agent needs to read the check; --full shows every key
+_CHECK_SETTINGS = ("backend", "swarm_url", "swarm_root", "game_dir", "template_path", "output_dir")
+
+
+def check_report(eng=None, full=False):
+    """The `--check` result: forge problems (the app itself is broken: exit 1) apart from warnings
+    about this PC (no SwarmUI, a missing model or game: named, each with a fix)."""
+    problems, warnings = [], []
+    report = {"ok": True, "ready": False, "app": {"name": APP_NAME, "version": APP_VERSION},
+              "python": sys.version.split()[0]}
+    if sys.version_info < (3, 11):
+        problems.append({"what": f"Python {report['python']} is too old",
+                         "fix": "install Python 3.11+ and delete .venv so START.bat rebuilds it"})
+    static = Path(__file__).resolve().parent / "static"
+    if not (static / "index.html").is_file():
+        problems.append({"what": "app/static/index.html is missing", "fix": "re-extract the release zip"})
+    if eng is None:
+        try:
+            import engine as _engine_mod
+            eng = _engine_mod.Engine()
+        except ImportError as e:
+            problems.append({"what": f"a required package is missing ({e})",
+                             "fix": "delete .venv and run START.bat once (it reinstalls requirements.txt)"})
+    if eng is not None:
+        import pipeline
+
+        st = eng.status(download=False)
+        s = st["settings"]
+        up, models = st["swarm"]["up"], st["models"]
+        report.update(swarm=st["swarm"], models=models,
+                      template={k: st["template"].get(k, "") for k in ("ok", "source", "path")},
+                      game_dir=st["game_dir"],
+                      settings=dict(s) if full else {k: s.get(k, "") for k in _CHECK_SETTINGS})
+        if not st["template"]["ok"]:
+            warnings.append({"what": "no template yet",
+                             "fix": "start the app once (it downloads the official template) or set the game folder"})
+        if not up:
+            fix = ("start SwarmUI, or press Generate in the app (it starts SwarmUI from "
+                   f"{st['swarm']['root']})") if st["swarm"]["root"] else \
+                  "install SwarmUI, or set swarm_root in the settings (or the SWARMUI_ROOT variable) to its folder"
+            warnings.append({"what": f"SwarmUI is not answering at {st['swarm']['url']}", "fix": fix})
+        backend = s.get("backend") or "klein"
+        models_ok = up and models.get("anima") and (backend not in pipeline.DOWNLOADS or models.get(backend))
+        if up:
+            if not models.get("anima"):
+                warnings.append({"what": f"model {pipeline.ANIMA_MODEL} (design step) is not in SwarmUI",
+                                 "fix": "add an Anima model to SwarmUI/Models/Stable-Diffusion"})
+            if backend in pipeline.DOWNLOADS and not models.get(backend):
+                warnings.append({"what": f"model {pipeline.EDIT_MODELS[backend]} ({backend}) is not in SwarmUI",
+                                 "fix": f"get it from {pipeline.DOWNLOADS[backend]}"})
+        if not st["game_dir"]:
+            warnings.append({"what": "Castle Crashers install not found (only Install into game needs it)",
+                             "fix": "set the game folder in the settings"})
+        for key in ("game_dir", "template_path", "swarm_root"):
+            v = s.get(key)
+            if v and not os.path.exists(v):
+                warnings.append({"what": f"configured {key} no longer exists: {v}",
+                                 "fix": f"clear or correct {key} in the settings"})
+        report["ready"] = bool(st["template"]["ok"] and models_ok)
+    report["ok"] = not problems
+    report["ready"] = report["ok"] and report["ready"]
+    report["problems"], report["warnings"] = problems, warnings
+    first = (problems or warnings or [None])[0]
+    report["next"] = first["fix"] if first else "pbp-studio"
+    return report
+
+
+def run_check(args):
+    report = check_report(full=args.full)
+    if args.json:
+        emit_json(report)
+    else:
+        print(f"{APP_NAME} {APP_VERSION} on Python {report['python']}: "
+              f"{'healthy' if report['ok'] else 'BROKEN'}, {'ready' if report['ready'] else 'not ready'}")
+        if "swarm" in report:
+            print(f"  SwarmUI  {'up' if report['swarm']['up'] else 'down'} at {report['swarm']['url']}"
+                  f" (install: {report['swarm']['root'] or 'not found'})")
+            print(f"  models   {', '.join(k for k, v in report['models'].items() if v) or 'none seen'}")
+            print(f"  template {report['template']['source'] or 'none yet'}")
+            print(f"  game     {report['game_dir'] or 'not found'}")
+        for p in report["problems"]:
+            print(f"PROBLEM {p['what']} -> {p['fix']}")
+        for w in report["warnings"]:
+            print(f"WARN    {w['what']} -> {w['fix']}")
+        print(f"next: {report['next']}")
+    return 0 if report["ok"] else 1
 
 
 if __name__ == "__main__":
-    # --help / --version / a bad flag exit here, before the engine (Pillow, numpy) is imported
-    # and before anything binds the port or opens a browser.
+    # --help / --version / --check / a bad flag exit here, before the engine (Pillow, numpy) is
+    # imported at module level and before anything binds the port or opens a browser.
     ARGS = parse_args()
+    if ARGS.check:
+        sys.exit(run_check(ARGS))
 
 from engine import (APP_DATA, Engine, load_settings, save_settings,  # noqa: E402
                     find_game_dir, resolve_template, slugify)
@@ -375,7 +500,7 @@ def main(argv=None):
     url = f"http://127.0.0.1:{PORT}/"
     if _port_open():
         if _server_answering():
-            print(f"{APP_NAME} is already running - opening {url}")
+            print(f"{APP_NAME} is already running at {url}" + ("" if args.no_browser else " - opening it"))
             if not args.no_browser:
                 webbrowser.open(url)
             return
@@ -400,7 +525,7 @@ def main(argv=None):
         print(f"{APP_NAME}: could not listen on port {PORT} ({e}).\n"
               f"Set PBP_PORT to a different port and run this file again.", file=sys.stderr)
         sys.exit(2)
-    print(f"{APP_NAME} {APP_VERSION} serving at {url}")
+    print(f"{APP_NAME} {APP_VERSION} serving at {url} (close this window or press Ctrl+C to stop)", flush=True)
     if not args.no_browser:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     try:

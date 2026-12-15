@@ -259,6 +259,93 @@ def test_cli_help_and_version_print_and_exit():
     assert bad.returncode == 2 and "unrecognized arguments" in bad.stderr
 
 
+def _server(*args, timeout=60):
+    import subprocess
+
+    srv = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "server.py")
+    env = {**os.environ, "PBP_PORT": "1"}  # a server start would fail loudly on port 1
+    return subprocess.run([sys.executable, srv, *args], capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def test_check_json_is_one_bounded_document_and_starts_nothing():
+    """--check --json: one compact JSON document under 8 KB, stderr empty, exit 0 when the app itself is
+    healthy (a stopped SwarmUI or a missing game is a warning with a fix, not a failure)."""
+    r = _server("--check", "--json")
+    assert r.returncode == 0 and r.stderr == "", (r.returncode, r.stdout, r.stderr)
+    out = r.stdout.strip()
+    assert len(out.encode()) < 8192 and "\n" not in out, "bounded and compact when piped"
+    doc = json.loads(out)
+    assert {"ok", "ready", "app", "swarm", "models", "template", "problems", "warnings", "next"} <= set(doc), doc
+    assert doc["ok"] is True and doc["problems"] == []
+    assert all(w["what"] and w["fix"] for w in doc["warnings"])
+    if not doc["swarm"]["up"]:
+        assert doc["ready"] is False and any("SwarmUI" in w["what"] for w in doc["warnings"])
+    assert "steps" not in doc["settings"], "default view is redacted to the key settings"
+    full = json.loads(_server("--check", "--json", "--full").stdout)
+    assert "steps" in full["settings"]
+    text = _server("--check")
+    assert text.returncode == 0 and "next:" in text.stdout and "serving at" not in text.stdout
+
+
+def test_json_usage_errors_are_one_envelope_on_stdout():
+    for argv in (["--json", "--bogus"], ["--json"], ["--check", "--json", "--no-browser"]):
+        r = _server(*argv)
+        assert r.returncode == 2 and r.stderr == "", (argv, r.returncode, r.stderr)
+        doc = json.loads(r.stdout)
+        assert doc["ok"] is False and doc["error"] and doc["fix"], doc
+        assert doc["next"] == "pbp-studio --check --json"
+
+
+def test_status_probes_swarmui_once_and_skips_models_while_it_is_down():
+    import engine
+
+    e = engine.Engine()
+    calls = []
+    e.swarm.is_up = lambda timeout=3.0: calls.append("is_up") or False
+    e.swarm.list_models = lambda: calls.append("list_models") or []
+    st = e.status(download=False)
+    assert calls == ["is_up"], calls
+    assert st["swarm"]["up"] is False and st["models"] == {}
+
+
+def test_a_stopped_swarmui_is_detected_fast():
+    """A refused connect to "localhost" costs 2-4 s on Windows; the socket pre-probe keeps it short."""
+    import socket
+    import time
+
+    import engine
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    t0 = time.monotonic()
+    assert engine.SwarmClient(url=f"http://localhost:{port}").is_up() is False
+    assert time.monotonic() - t0 < 2.5, time.monotonic() - t0
+    with socket.socket() as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen()
+        assert engine.SwarmClient(url=f"http://localhost:{srv.getsockname()[1]}").port_open() is True
+
+
+def test_swarmui_install_is_found_one_folder_deep_on_a_drive():
+    import engine
+
+    with tempfile.TemporaryDirectory() as d:
+        root = os.path.join(d, "Tools", "SwarmUI")
+        exe = Path(root) / engine.SWARM_EXE
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+        cands = engine.swarm_root_candidates(drives=[d])
+        assert os.path.join(d, "SwarmUI") in cands and root in cands
+        real = engine.swarm_root_candidates
+        engine.swarm_root_candidates = lambda drives=None: [os.path.join(d, "SwarmUI"), root]
+        try:
+            assert engine.SwarmClient(url="http://127.0.0.1:1").root == root
+        finally:
+            engine.swarm_root_candidates = real
+
+
 def test_list_models_returns_bare_names():
     """A model in a sub-folder is listed with its folder; the backend check must still find it."""
     import engine

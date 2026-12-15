@@ -3,7 +3,8 @@ rem PBP Studio launcher.
 rem Sets up a local Python environment on first run (Pillow + numpy + scipy),
 rem then starts the local web app and opens the browser. Nothing is installed system-wide.
 rem Arguments go to app\server.py: --help and --version print and exit (no setup, no browser),
-rem --no-browser starts the server without opening a tab.
+rem --check [--json] reports health without starting the server, --no-browser starts the server
+rem without opening a tab.
 setlocal
 cd /d "%~dp0"
 
@@ -37,7 +38,7 @@ echo Installing requirements (one time)...
 if not %errorlevel%==0 goto pipfail
 
 :run
-if not defined PBP_META echo Starting PBP Studio - http://127.0.0.1:8777/ (close this window to stop)
+rem server.py prints the real address (PBP_PORT) once it listens; a bad flag prints only the usage error
 ".venv\Scripts\python.exe" "app\server.py" %*
 exit /b %errorlevel%
 
@@ -57,11 +58,12 @@ exit /b %errorlevel%
 echo.
 echo Python 3.11+ was not found.
 echo Install it from https://www.python.org/downloads/ (tick "Add python.exe to PATH") and run this file again.
-if not defined PBP_META pause
+rem keep a double-clicked window open; a call with arguments (terminal, agent) never waits for a key
+if "%~1"=="" pause
 exit /b 1
 
 :pipfail
 echo.
 echo Could not install the Python requirements. Check your internet connection and try again.
-pause
+if "%~1"=="" pause
 exit /b 1
