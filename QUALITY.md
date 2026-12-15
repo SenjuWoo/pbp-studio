@@ -3,7 +3,7 @@
 How good the current version really is, scored 1-5 from things run or seen. Re-assess at every release.
 
 Version: 0.10.0
-Commit: the commit that sets `APP_VERSION = "0.10.0"` (tag `v0.10.0` once released)
+Commit: 0991cd87e901ea4a8e90a25eedf3d7ea95546a79 (tag `v0.10.0`, released 2026-12-15)
 Date: 2026-12-15
 Assessor: owner session, from this pass's runs (offline test suite, `--check`, a live server on a spare
 port with SwarmUI stopped, `tools/release.py build` and `install`), not from reading the code
@@ -17,5 +17,5 @@ Bar: a local web front end for a Stable Diffusion backend (SwarmUI's own UI); fl
 | Local API security | 4 | Guard suite on a live server: foreign Host and cross-site Origin refused, traversal blocked, folder-only open, install confined to `data/pbplocal`. |
 | Responsiveness | 4 | `/api/status` with SwarmUI stopped answers in about 1.1 s on a live server (was 10-20 s); the guard suite asserts under 8 s. |
 | Agent surface | 4 | `--check [--json] [--full]` bounded under 8 KB (tested), JSON usage-error envelope (tested), `--help`/`--version` start nothing (tested), AGENTS.md claims checked by a test. No installed skill exists, so there is no skill drift to report. |
-| Release and install | 4 | `tools/release.py build` and `install` run on this tree (roundtrip tested); the GitHub release itself happens in the release stage. |
+| Release and install | 4 | CI (Windows, Python 3.11-3.14) and CodeQL green on the release commit, open alerts 0/0/0. `tools/release.py build` on that commit reproduced the published zip byte for byte (sha256 matches the GitHub asset digest and `SHA256SUMS.txt`); `install` from the downloaded zip: 26 files match by sha256, `.venv` kept, `--version` and `--check --json` exit 0 (SwarmUI stopped is a warning); `drift` reports no difference. |
 | Docs | 4 | README commands match the CLI; `screenshot-tests.png` shows an older run (PLAN row). |
