@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "owner": "castle-crasher-pbp-studio",
+  "upstreams": [
+    {
+      "id": "pillow",
+      "kind": "pypi",
+      "source": "pillow",
+      "tested": "13.0.0",
+      "adopt": "requirements.txt",
+      "note": "Range pin (>=13.0.0)."
+    },
+    {
+      "id": "numpy",
+      "kind": "pypi",
+      "source": "numpy",
+      "tested": "1.24",
+      "adopt": "requirements.txt",
+      "note": "Range pin (>=1.24)."
+    },
+    {
+      "id": "scipy",
+      "kind": "pypi",
+      "source": "scipy",
+      "tested": "1.10",
+      "adopt": "requirements.txt",
+      "note": "Range pin (>=1.10)."
+    },
+    {
+      "id": "pytest",
+      "kind": "pypi",
+      "source": "pytest",
+      "tested": "9.2.0",
+      "adopt": "requirements-dev.txt",
+      "note": "Range pin (>=9.2.0); dev only."
+    },
+    {
+      "id": "swarmui",
+      "kind": "manual",
+      "source": "https://github.com/mcmonkeyprojects/SwarmUI",
+      "tested": "unpinned",
+      "adopt": "README.md",
+      "note": "Local backend the app drives; no version stated, check the install's own version."
+    },
+    {
+      "id": "flux2-klein-4b-fp8",
+      "kind": "manual",
+      "source": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8",
+      "tested": "flux-2-klein-4b-fp8.safetensors",
+      "adopt": "README.md",
+      "note": "Piece-generation model file named in Requirements; tuning in docs/TUNING.md."
+    },
+    {
+      "id": "anima-woomix",
+      "kind": "manual",
+      "source": "WooMix Anima checkpoint (an Anima derivative; see the WooMix page named in docs/TUNING.md)",
+      "tested": "woomixAnima_v15",
+      "adopt": "app/engine.py",
+      "note": "Design-step checkpoint, set as DEFAULT_MODEL; the file name shows the version."
+    },
+    {
+      "id": "anima-base",
+      "kind": "manual",
+      "source": "https://huggingface.co/circlestone-labs/Anima",
+      "tested": "unpinned",
+      "adopt": "docs/TUNING.md",
+      "note": "Base model card the sampler settings were taken from."
+    },
+    {
+      "id": "anima-lllite-lineart",
+      "kind": "manual",
+      "source": "Anima LLLite lineart ControlNet (SwarmUI/Models/controlnet)",
+      "tested": "anima-lllite-lineart-1.safetensors",
+      "adopt": "app/engine.py",
+      "note": "ControlNet file the anima backend asks SwarmUI for; the file name shows the version."
+    },
+    {
+      "id": "qwen-image-2.1",
+      "kind": "manual",
+      "source": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
+      "tested": "qwen_image_2.1_turbo_int8_convrot.safetensors",
+      "adopt": "README.md",
+      "note": "Optional model named in Requirements."
+    },
+    {
+      "id": "castle-crashers-pbp",
+      "kind": "manual",
+      "source": "Castle Crashers with the Painter Boss Paradise DLC",
+      "tested": "unpinned",
+      "adopt": "README.md",
+      "note": "Game build the character files target; no build number documented."
+    }
+  ]
+}
