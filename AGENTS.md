@@ -35,6 +35,11 @@ under `--json` is one envelope on stdout (`ok:false`, `error`, `fix`, `next`), s
 - The version lives only in `app/version.py`. CHANGELOG entries start `## <version> - <title>`.
 - Public text names only SenjuWoo: no machine paths or user names (`tests/test_repo.py` guards it).
 - Line endings follow git (`core.autocrlf`); `START.bat` must stay CRLF.
+- Learning loop: before working, read `lesson-inbox/` and take each lesson on its merits (reproduce and fix a
+  defect with a test where it needs one, apply anything else that holds, or reject it with a reason), then close
+  it with the bundle's `lesson.py done <file>` naming where it went or why it was rejected. Anything learned about
+  another owner's tool, forge or skill that the next agent should not have to rediscover goes to that owner with
+  `lesson.py drop <owner>`; a defect is one such finding, not the limit.
 
 ## Release (the one path)
 
