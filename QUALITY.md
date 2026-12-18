@@ -3,10 +3,11 @@
 How good the current version really is, scored 1-5 from things run or seen. Re-assess at every release.
 
 Version: 0.10.0
-Commit: 4c86c4188792
-Date: 2026-12-15
+Commit: 7420e3672df2
+Date: 2026-12-18
 Assessor: owner session, from this pass's runs (offline test suite, `--check`, a live server on a spare
-port with SwarmUI stopped, `tools/release.py build` and `install`), not from reading the code
+port with SwarmUI stopped, `tools/release.py build` and `install`), not from reading the code; re-stamped
+2026-12-18 on 7420e367, which changes AGENTS.md only (learning loop): CI 3.11-3.14 and CodeQL green on it, scores carry over
 Verdict: usable-with-gaps
 Bar: a local web front end for a Stable Diffusion backend (SwarmUI's own UI); fleet agent contract (FLEET.md)
 
