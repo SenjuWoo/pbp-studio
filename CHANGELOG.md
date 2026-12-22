@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.11.0 - characters from the command line, a cancel that cancels
+- **`START.bat --make "<description>"` makes a character without the browser** (`--name`, `--magic`, `--master`,
+  `--seed`, `--backend`, `--out`). It runs the same job as the page. With `--json` it prints one document with
+  the finished files, the seed and every piece that failed its checks, so a script or an AI agent can judge the
+  result and redraw it. Exit 0 done, 1 failed, 2 wrong input.
+- **Wrong input is refused before the rendering starts.** An unknown magic was only noticed after the whole
+  run, at the last step. A master image that did not exist was ignored without a word and another character was
+  drawn instead. Magic names now work in any letter case.
+- **Cancel stops the picture that is being drawn.** It waited for the running render, and for up to two more
+  tries of the same piece. Other renders in SwarmUI are left alone.
+- **Pictures are fetched from SwarmUI itself, not from its folder.** Runs failed when the SwarmUI folder was
+  unknown or its output folder had been moved, and while you rendered something else at the same time the app
+  could pick up the wrong picture.
+- Pieces kept although every try failed the checks are listed in the job result.
+- `tools/bench.py` ends with exit code 1 when a run fails (it was always 0).
+- The tests drive the whole command against a SwarmUI stand-in on a real socket.
+
 ## 0.10.0 - health check, fast status with SwarmUI stopped, release tool
 - **`pbp-studio --check` (or `START.bat --check`) checks the setup without starting anything**: Python,
   packages, template, SwarmUI, the models the chosen backend needs, the game folder and configured folders

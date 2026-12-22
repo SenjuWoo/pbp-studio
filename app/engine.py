@@ -343,15 +343,16 @@ class SwarmClient:
         # bare names: a model in a sub-folder is listed as "Anima/woomixAnima_v15.safetensors"
         return [f["name"].replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0] for f in r.get("files", [])]
 
-    def interrupt(self):
-        """Best effort: stop whatever SwarmUI is still generating so a retry does not queue behind a hung call."""
+    def interrupt(self, other_sessions=True):
+        """Best effort: stop what SwarmUI is still generating. A retry after a stall clears every session (it
+        would queue behind the hung call); a cancel passes False and leaves other renders alone."""
         try:
-            self._post("/API/InterruptAll", {"session_id": self.session(), "other_sessions": True}, timeout=15)
+            self._post("/API/InterruptAll", {"session_id": self.session(), "other_sessions": other_sessions},
+                       timeout=15)
         except Exception:
             pass
 
     def _run(self, body, timeout):
-        t_req = time.time()
         try:
             res = self._post("/API/GenerateText2Image", body, timeout=timeout)
         except Exception as e:
@@ -369,32 +370,14 @@ class SwarmClient:
             if data:
                 return Image.open(io.BytesIO(base64.b64decode(data.split(",")[-1]))).convert("RGB")
             entry = entry.get("path", "")
-        rel = str(entry)
-        if rel.startswith("View/"):
-            rel = rel[len("View/"):]
-        local = Path(self.root) / "Output" / rel
-        # SwarmUI can answer a moment before the file is flushed -- wait, then fall back to
-        # the newest png in that folder (we are the only producer while generating).
-        t0 = time.time()
-        while not local.exists() and time.time() - t0 < 25:
-            time.sleep(0.4)
-        if not local.exists():
-            folder = local.parent
-            try:
-                cands = [p for p in folder.glob("*.png") if p.stat().st_mtime >= t_req - 2]
-                if cands:
-                    local = max(cands, key=lambda p: p.stat().st_mtime)
-            except OSError:
-                pass
-        if not local.exists():
-            raise RuntimeError(f"Generated image file not found: {local}")
-        return Image.open(local).convert("RGB")
-
-    def output_path_of(self, entry):
-        rel = str(entry)
-        if rel.startswith("View/"):
-            rel = rel[len("View/"):]
-        return Path(self.root) / "Output" / rel
+        # SwarmUI answers with the image's own address and serves it even while the file is still being
+        # written, so this needs no install folder and works with a custom output path or another machine.
+        url = f"{self.url}/{urllib.parse.quote(str(entry).lstrip('/'))}"
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                return Image.open(io.BytesIO(r.read())).convert("RGB")
+        except Exception as e:
+            raise RuntimeError(f"SwarmUI made the image but did not serve it at {url}: {e}") from e
 
 
 # ---------------------------------------------------------------- pipeline
@@ -447,6 +430,8 @@ class Job:
         self.cancel = threading.Event()
         self.job_dir = APP_DATA / "jobs" / jid
         self.result = {}
+        self.seed = 0
+        self.rejects = {}              # part -> why, for pieces kept although every try failed the gate
 
     def say(self, msg):
         self.logs.append(f"{time.strftime('%H:%M:%S')}  {msg}")
@@ -507,6 +492,15 @@ class Engine:
                 "anima": pipeline.ANIMA_MODEL in have}
 
     def start_job(self, params):
+        # refuse what can only fail at the end: a run takes minutes and the magic is written last
+        import pipeline
+
+        magic_number(params.get("magic") or "Poison")
+        backend = params.get("backend") or self.settings.get("backend") or "klein"
+        if backend not in pipeline.BACKENDS:
+            raise ValueError(f"unknown backend {backend!r}; pick one of: {', '.join(pipeline.BACKENDS)}")
+        if params.get("master_png") and not Path(params["master_png"]).is_file():
+            raise ValueError(f"master image not found: {params['master_png']}")
         with self._job_lock:
             if self.job and self.job.state in ("queued", "running"):
                 raise RuntimeError("A job is already running")
@@ -520,6 +514,8 @@ class Engine:
     def cancel_job(self):
         if self.job:
             self.job.cancel.set()
+            if self.job.phase in ("master", "generating"):      # do not sit out the render that is running
+                threading.Thread(target=self.swarm.interrupt, args=(False,), daemon=True).start()
         return True
 
     # --- the pipeline ----------------------------------------------
@@ -541,6 +537,7 @@ class Engine:
                 design += ", " + p["extra_style"].strip()
             backend = p.get("backend") or self.settings.get("backend") or "klein"
             seed = int(p.get("seed", 0) or 0) or random.randint(1, 2**31 - 1)
+            job.seed = seed
             job.say(f"Backend: {backend}   seed: {seed}")
             job.phase = "backend"
             self.swarm.ensure_up(log=job.say)
@@ -555,6 +552,10 @@ class Engine:
             job.state, job.phase = "cancelled", "cancelled"
             job.say("Cancelled - nothing was written.")
         except Exception as e:
+            if job.cancel.is_set():             # the interrupted render itself reports an error
+                job.state, job.phase = "cancelled", "cancelled"
+                job.say("Cancelled - nothing was written.")
+                return
             job.state, job.phase = "error", "error"
             job.error = f"{type(e).__name__}: {e}"
             job.say("ERROR: " + job.error)
@@ -603,6 +604,7 @@ class Engine:
             "name": name,
             "magic": p.get("magic"),
             "magic_num": magic_num,
+            "rejects": job.rejects,
         }
         job.state, job.phase = "done", "done"
         job.say(f"Done. Folder ready: {export_dir}")

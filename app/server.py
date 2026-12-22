@@ -20,7 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from version import APP_NAME, APP_VERSION  # noqa: E402  (stdlib only)
 
 CHECK_NEXT = "pbp-studio --check --json"
-USAGE_FIX = "valid flags: --check [--json] [--full], --no-browser, --version, --help"
+USAGE_FIX = ("valid flags: --check [--json] [--full], --make \"<design>\" [--name --magic --backend --master --seed "
+             "--out --json], --no-browser, --version, --help")
+MAKE_FLAGS = ("name", "magic", "backend", "master", "seed", "out")
 
 
 def emit_json(obj):
@@ -48,18 +50,38 @@ def parse_args(argv=None):
                     "description with a local AI backend. Starts the local web app on "
                     "http://127.0.0.1:<port>/ (port from PBP_PORT, default 8777) and opens it in the browser.",
         epilog="exit codes: 0 ok (--check: the app itself is healthy; read 'ready' and 'warnings' for this PC), "
-               "1 --check found a problem with the app itself, 2 usage error or the port is taken")
+               "1 --check found a problem with the app itself or --make failed, "
+               "2 usage error or the port is taken")
     p.json_mode = "--json" in argv
     p.add_argument("-V", "--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
     p.add_argument("--no-browser", action="store_true", help="start the server without opening a browser tab")
     p.add_argument("--check", action="store_true",
                    help="health check without starting the server: Python, packages, template, SwarmUI, models, "
                         "game folder; never downloads or starts anything")
-    p.add_argument("--json", action="store_true", help="with --check: one JSON document on stdout")
+    p.add_argument("--make", metavar="DESIGN", help="make one character without the browser, from a description "
+                   "(starts SwarmUI when it is stopped; about 5 minutes on the default backend)")
+    p.add_argument("--name", help="with --make: the in-game name")
+    p.add_argument("--magic", help="with --make: the move-set, by its in-game name (default Poison)")
+    p.add_argument("--backend", choices=["klein", "qwen", "anima"], help="with --make: default is the saved setting")
+    p.add_argument("--master", metavar="IMAGE", help="with --make: use this full-body picture as the design")
+    p.add_argument("--seed", type=int, help="with --make: repeat an earlier run (default random)")
+    p.add_argument("--out", metavar="DIR", help="with --make: folder for painting.png and pbp.xml "
+                   "(default: a folder with the character's name in the saved output folder)")
+    p.add_argument("--json", action="store_true", help="with --check or --make: one JSON document on stdout")
     p.add_argument("--full", action="store_true", help="with --check: include every setting")
     args = p.parse_args(argv)
-    if (args.json or args.full) and not args.check:
-        p.error("--json and --full go with --check")
+    making = args.make is not None
+    if making and args.check:
+        p.error("--check and --make are separate runs")
+    if making and not args.make.strip() and not args.master:
+        p.error("--make needs a description of the character")
+    stray = [f"--{f}" for f in MAKE_FLAGS if getattr(args, f) is not None]
+    if stray and not making:
+        p.error(f"{', '.join(stray)} goes with --make")
+    if args.json and not (args.check or making):
+        p.error("--json goes with --check or --make")
+    if args.full and not args.check:
+        p.error("--full goes with --check")
     if args.check and args.no_browser:
         p.error("--check does not start the server; drop --no-browser")
     return args
@@ -153,12 +175,75 @@ def run_check(args):
     return 0 if report["ok"] else 1
 
 
+def run_make(args):
+    """The `--make` run: the browser's own job, driven from the command line. Progress goes to stderr (silent
+    under --json); the result names every file to look at and every piece that failed its checks."""
+    import time
+
+    import engine as eng_mod
+
+    t0 = time.monotonic()
+    eng = eng_mod.Engine()
+    name = args.name or "Custom Character"
+    out = args.out or os.path.join(eng.settings["output_dir"], eng_mod.slugify(name))
+    params = {k: v for k, v in eng.settings.items() if k in ("steps", "cfg", "sampler", "scheduler", "controlnet",
+                                                             "controlnet_strength")}
+    params.update(design=args.make, name=name, magic=args.magic or "Poison", backend=args.backend or "",
+                  master_png=os.path.abspath(args.master) if args.master else "", seed=args.seed or 0,
+                  output_dir=os.path.abspath(out))
+    try:
+        job = eng.start_job(params)
+    except ValueError as e:
+        if args.json:
+            emit_json({"ok": False, "error": str(e), "fix": USAGE_FIX, "next": CHECK_NEXT})
+        else:
+            print(f"error: {e}", file=sys.stderr)
+        return 2
+    seen = 0
+    try:
+        while job.state in ("queued", "running"):
+            time.sleep(0.5)
+            if not args.json:
+                for line in job.logs[seen:]:
+                    print(line, file=sys.stderr, flush=True)
+                    seen += 1
+    except KeyboardInterrupt:
+        eng.cancel_job()
+        while job.state in ("queued", "running"):
+            time.sleep(0.2)
+    if not args.json:
+        for line in job.logs[seen:]:
+            print(line, file=sys.stderr)
+    if job.state != "done":
+        error = job.error or "cancelled, nothing was written"
+        if args.json:
+            emit_json({"ok": False, "error": error, "fix": "read `log`, then the warnings of the health check",
+                       "log": job.logs[-12:], "next": CHECK_NEXT})
+        else:
+            print(f"error: {error}\nnext: {CHECK_NEXT}", file=sys.stderr)
+        return 1
+    r = job.result
+    files = {"painting": os.path.join(r["export_dir"], "painting.png"), "xml": os.path.join(r["export_dir"], "pbp.xml"),
+             "pieces_sheet": r["sheet"], "master": r["master"]}
+    look = "look at the pieces in `rejects` first" if r["rejects"] else "open pieces_sheet and compare it with master"
+    nxt = look + "; to redraw the pieces of the same design, add --master <master> and another --seed"
+    if args.json:
+        emit_json({"ok": True, "name": r["name"], "magic": r["magic"], "seed": job.seed,
+                   "seconds": round(time.monotonic() - t0), **files, "rejects": r["rejects"], "next": nxt})
+    else:
+        print("\n".join([f"{k:13}{v}" for k, v in files.items()] + [f"seed         {job.seed}"]
+                        + [f"rejected     {k}: {v}" for k, v in r["rejects"].items()] + [f"next: {nxt}"]))
+    return 0
+
+
 if __name__ == "__main__":
-    # --help / --version / --check / a bad flag exit here, before the engine (Pillow, numpy) is
+    # --help / --version / --check / --make / a bad flag exit here, before the engine (Pillow, numpy) is
     # imported at module level and before anything binds the port or opens a browser.
     ARGS = parse_args()
     if ARGS.check:
         sys.exit(run_check(ARGS))
+    if ARGS.make is not None:
+        sys.exit(run_make(ARGS))
 
 from engine import (APP_DATA, Engine, load_settings, save_settings,  # noqa: E402
                     find_game_dir, resolve_template, slugify)

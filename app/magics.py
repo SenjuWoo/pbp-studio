@@ -53,8 +53,11 @@ _BY_NAME = {name: idx for idx, name in MAGIC_TABLE}
 
 
 def magic_number(name: str) -> int:
-    """pbp.xml <magictype> value for a magic display name."""
-    return _BY_NAME[name]
+    """pbp.xml <magictype> value for a magic display name (any letter case)."""
+    for known, num in _BY_NAME.items():
+        if known.lower() == str(name).strip().lower():
+            return num
+    raise ValueError(f"unknown magic {name!r}; pick one of: {', '.join(UI_ORDER)}")
 
 
 def ui_magics():

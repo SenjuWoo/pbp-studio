@@ -109,7 +109,7 @@ drawing); treat it as a fallback.
 | Start the app (browser UI) | `START.bat` (`--no-browser` to skip opening a tab; the port comes from `PBP_PORT`, default 8777) |
 | Check the setup without starting anything | `START.bat --check` (`--json` for one JSON document): Python, packages, template, SwarmUI, models, game folder, each problem with its fix |
 | Version or usage, then exit (no setup, no browser) | `START.bat --version` / `START.bat --help` |
-| One character from the command line, no browser | `.venv\Scripts\python.exe tools/bench.py klein --design "your text" [--master design.png] [--seed 5] [--out DIR]` |
+| One character from the command line, no browser | `START.bat --make "your text" --name "Sir Test" --magic Fire` (also `--master design.png`, `--seed 5`, `--backend klein`, `--out DIR`, `--json`) |
 | The settings sweeps behind docs/TUNING.md | `.venv\Scripts\python.exe tools/tune.py master sampler` |
 | Offline tests (fake SwarmUI, synthetic template; from a git clone) | `.venv\Scripts\python.exe -m pytest` |
 | Self-test plus the server guard, as plain text (git clone) | `.venv\Scripts\python.exe tests/selftest.py` |

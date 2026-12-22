@@ -36,6 +36,7 @@ MASTER_NEG = ("worst quality, low quality, score_1, score_2, score_3, artist nam
               "chromatic aberration, " + NEG)
 
 EDIT_MODELS = {"klein": "flux-2-klein-4b-fp8", "qwen": "qwen_image_2.1_turbo_int8_convrot"}
+BACKENDS = (*EDIT_MODELS, "anima")
 # seconds per render: a Klein piece takes ~7-10 s, so a longer wait is a stalled SwarmUI (seen ~1 run in 3, always
 # cleared by an interrupt + retry). The first call of a job also loads the model, so it gets FIRST_CALL_TIMEOUT.
 RENDER_TIMEOUT = {"klein": 90, "qwen": 240, "anima": 120}
@@ -334,6 +335,8 @@ def _turn_slot(sw, job, part, model, made, sprites, master, seed, timeout):
     """Draw TURN_CANDIDATES heads for a graded slot and keep the one turned closest to its target."""
     cands = []
     for k in range(TURN_CANDIDATES):
+        if job.cancel.is_set():
+            raise Cancelled()
         try:
             img = sw.render(edit_prompt(part), 1024, 1024, model, EDIT_STEPS, 1.0, (seed + 31 * k) % (2**31 - 1) or 1,
                             images=[master, made["helm5"]], timeout=timeout)
@@ -367,7 +370,7 @@ def run(engine, job, base, p, design, seed, backend):
     # ---- master design
     job.phase = "master"
     mpath = p.get("master_png")
-    if mpath and Path(mpath).exists():
+    if mpath:
         master = Image.open(mpath).convert("RGB")
         job.say(f"Master design: using {mpath}")
     else:
@@ -412,6 +415,8 @@ def run(engine, job, base, p, design, seed, backend):
         else:
             sprite, raw, best = None, None, None    # best = (colour score, sprite, raw) among rejected tries
             for attempt in range(3):
+                if job.cancel.is_set():
+                    raise Cancelled()
                 s = (seed + 97 * attempt + 13 * i) % (2**31 - 1) or 1
                 try:
                     if backend == "anima":
@@ -448,6 +453,7 @@ def run(engine, job, base, p, design, seed, backend):
                     best = (score, cut, img)
             if sprite is None and best:             # every attempt failed the gate: keep the closest to the reference
                 sprite, raw = best[1], best[2]
+                job.rejects[part] = why
             if sprite is None:
                 raise RuntimeError(f"{part}: the backend produced nothing ({why})")
             made[part] = raw

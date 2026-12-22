@@ -2,7 +2,7 @@
 
 How good the current version really is, scored 1-5 from things run or seen. Re-assess at every release.
 
-Version: 0.10.0
+Version: 0.11.0
 Commit: 7420e3672df2
 Date: 2026-12-18
 Assessor: owner session, from this pass's runs (offline test suite, `--check`, a live server on a spare

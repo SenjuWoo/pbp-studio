@@ -1,6 +1,11 @@
 """Offline tests for the piece pipeline: no SwarmUI, no game install, no third-party art needed."""
 import base64
+import functools
+import http.server
 import io
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,6 +22,7 @@ from regions import REGIONS, TEMPLATE_SIZE  # noqa: E402
 NON_LIMB = {r["part"] for r in REGIONS if r["role"] != "limb"}
 
 
+@functools.lru_cache(maxsize=None)
 def _blob(size=(256, 256), color=(200, 40, 40), box=(60, 50, 190, 210)):
     """A black-outlined coloured shape on a white canvas, like a model output."""
     k = 4                                            # supersample so the edge is antialiased like a real output
@@ -88,7 +94,7 @@ def test_specs_cover_every_non_limb_box():
 
 
 def test_cut_out_keeps_enclosed_white_and_has_no_white_fringe():
-    im = _blob()
+    im = _blob().copy()
     ImageDraw.Draw(im).ellipse((110, 100, 130, 120), fill="white")          # enclosed highlight
     a = np.asarray(pipeline.cut_out(im))
     assert a[0, 0, 3] == 0 and a[-1, -1, 3] == 0, "background must be transparent"
@@ -231,6 +237,7 @@ class FakeJob:
         self.job_dir, self.result, self.logs = Path(d), {}, []
         self.cancel = threading.Event()
         self.phase = self.current = ""
+        self.rejects = {}
         self.done = self.total = 0
 
     def say(self, m):
@@ -242,36 +249,93 @@ class FakeEngine:
         self.swarm = FakeSwarm()
 
 
-def test_full_run_with_fake_backend_paints_every_box_and_keeps_limbs():
+class SwarmHTTP(http.server.BaseHTTPRequestHandler):
+    """A SwarmUI on a real socket: the API calls the app makes, and /View/ for the images it names."""
+
+    log_message = lambda *a: None  # noqa: E731
+
+    def _send(self, body, ctype):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        call = self.path.rsplit("/", 1)[-1]
+        out = {"GetNewSession": {"session_id": "s"}, "ListBackends": {"0": {"status": "running"}},
+               "ListModels": {"files": [{"name": f"sub/{m}.safetensors"} for m in
+                                        (pipeline.EDIT_MODELS["klein"], pipeline.ANIMA_MODEL)]}}.get(call, {})
+        if call == "GenerateText2Image":
+            w, h = body["width"], body["height"]
+            color = (30, 90, 200) if "front view" in body["prompt"] and "enormous" in body["prompt"] else (200, 40, 40)
+            self.server.calls.append(body)
+            self.server.images.append(_blob((w, h), color, (w // 5, h // 5, w * 4 // 5, h * 4 // 5)))
+            out = {"images": [f"View/local/raw/day one/{len(self.server.images) - 1}.png"]}
+        self._send(json.dumps(out).encode(), "application/json")
+
+    def do_GET(self):
+        assert self.path.startswith("/View/local/raw/day%20one/"), self.path
+        buf = io.BytesIO()
+        self.server.images[int(Path(self.path).stem)].save(buf, "PNG", compress_level=1)
+        self._send(buf.getvalue(), "image/png")
+
+
+def test_make_paints_every_box_through_a_real_swarmui_socket():
+    """The whole product from the command line: `--make` against an HTTP SwarmUI, no install folder in reach."""
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SwarmHTTP)
+    srv.calls, srv.images = [], []
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = _template()
-    with tempfile.TemporaryDirectory() as d:
-        eng, job = FakeEngine(), FakeJob(d)
-        canvas, cells = pipeline.run(eng, job, base, {}, "a test knight", 7, "klein")
-        a, t = np.asarray(canvas), np.asarray(base)
-        assert canvas.size == base.size
-        for r in REGIONS:
-            x, y, w, h = r["rect"]
-            box_a, box_t = a[y:y + h, x:x + w], t[y:y + h, x:x + w]
-            if r["role"] == "limb":
-                assert (box_a == box_t).all(), f"{r['part']}: limb art must stay the template's"
-            else:
-                assert (box_a[..., 3] > 40).any(), f"{r['part']}: box was not painted"
-                if r["role"] not in ("hudicon", "banner"):       # these two are full-bleed art by design
-                    assert not (box_a[..., 3] == 255).all(), f"{r['part']}: art must not fill the whole box"
-        outside = np.ones(a.shape[:2], bool)
-        for r in REGIONS:
-            x, y, w, h = r["rect"]
-            outside[y:y + h, x:x + w] = False
-        assert (a[outside] == t[outside]).all(), "pixels outside the boxes must be untouched"
-        assert {p for p, _ in cells} == NON_LIMB
-        calls = eng.swarm.calls
-        assert calls[0]["model"] == pipeline.ANIMA_MODEL and calls[0]["images"] == 0, "call 0 designs the master"
-        assert (calls[0]["sampler"], calls[0]["scheduler"], calls[0]["cfg"], calls[0]["steps"]) == \
-            ("er_sde", "simple", 4.0, 40), "the tuned Anima settings must apply when the job sets none"
-        assert {c["steps"] for c in calls[1:]} == {pipeline.EDIT_STEPS}
-        assert {c["model"] for c in calls[1:]} == {pipeline.EDIT_MODELS["klein"]}, "pieces must use the edit model"
-        assert {c["images"] for c in calls[1:]} == {1, 2}      # master; +torso for bodies/giants, +front head for angles
-        assert (Path(d) / "master.png").exists()
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            data, tpl, out = Path(d, "PBP-Studio"), Path(d, "template.png"), Path(d, "out")
+            data.mkdir()
+            base.save(tpl)
+            (data / "settings.json").write_text(json.dumps({
+                "settings_version": 4, "swarm_url": f"http://127.0.0.1:{srv.server_port}",
+                "swarm_root": str(Path(d, "not-installed")), "template_path": str(tpl)}))
+            cmd = [sys.executable, str(Path(pipeline.__file__).with_name("server.py")), "--make", "a test knight",
+                   "--name", "Sir Test", "--seed", "7", "--out", str(out), "--json"]
+            env = {**os.environ, "LOCALAPPDATA": d}
+            bad = subprocess.run([*cmd, "--magic", "Fyre"], env=env, capture_output=True, text=True, timeout=60)
+            assert bad.returncode == 2 and "Fire" in json.loads(bad.stdout)["error"], bad
+            assert not srv.calls, "a wrong magic must be refused before minutes of rendering"
+
+            r = subprocess.run([*cmd, "--magic", "fire"], env=env, capture_output=True, text=True, timeout=300)
+            assert r.returncode == 0 and r.stderr == "", (r.returncode, r.stdout, r.stderr)
+            doc = json.loads(r.stdout)
+            assert doc["ok"] and doc["seed"] == 7 and all(Path(doc[k]).is_file() for k in
+                                                          ("painting", "xml", "pieces_sheet", "master")), doc
+            assert "<magictype>5</magictype>" in Path(doc["xml"]).read_text(encoding="utf-8")
+            a = np.asarray(Image.open(doc["painting"]))
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    # the blue torso never matches the red clothing: it is kept, and the result says so
+    assert doc["rejects"] == {"bigbod1": "colours differ from the reference"}, doc["rejects"]
+    t = np.asarray(base)
+    outside = np.ones(a.shape[:2], bool)
+    for r in REGIONS:
+        x, y, w, h = r["rect"]
+        outside[y:y + h, x:x + w] = False
+        box_a, box_t = a[y:y + h, x:x + w], t[y:y + h, x:x + w]
+        if r["role"] == "limb":
+            assert (box_a == box_t).all(), f"{r['part']}: limb art must stay the template's"
+        else:
+            assert (box_a[..., 3] > 40).any(), f"{r['part']}: box was not painted"
+            if r["role"] not in ("hudicon", "banner"):       # these two are full-bleed art by design
+                assert not (box_a[..., 3] == 255).all(), f"{r['part']}: art must not fill the whole box"
+    assert (a[outside] == t[outside]).all(), "pixels outside the boxes must be untouched"
+    design, pieces = srv.calls[1], srv.calls[2:]                 # call 0 is the readiness probe
+    assert design["model"] == pipeline.ANIMA_MODEL and "promptimages" not in design
+    assert (design["sampler"], design["scheduler"], design["cfgscale"], design["steps"]) == \
+        ("er_sde", "simple", 4.0, 40), "the tuned Anima settings must apply when nothing else is set"
+    assert {c["model"] for c in pieces} == {pipeline.EDIT_MODELS["klein"]}, "pieces must use the edit model"
+    assert {c["steps"] for c in pieces} == {pipeline.EDIT_STEPS}
+    # master alone, or master + torso for bodies and giants / + front head for the head angles
+    assert {c["promptimages"].count("|") + 1 for c in pieces} == {1, 2}
 
 
 def test_anima_backend_sends_a_controlnet_guide_per_piece():
@@ -327,16 +391,40 @@ def test_render_payload_uses_swarmui_parameter_ids():
     assert "promptimages" not in Fake.sent and "controlnetmodel" not in Fake.sent
 
 
-def test_cancel_raises_cancelled_before_any_piece():
+def test_cancel_stops_the_running_render_and_never_starts_another():
+    import time
+
+    import engine
+
+    e = engine.Engine()
+    started, stop, calls = threading.Event(), threading.Event(), []
+
+    def render(*a, **kw):
+        calls.append(kw)
+        started.set()
+        stop.wait(10)
+        raise RuntimeError("Generation was interrupted")
+
+    e.swarm.ensure_up = e.swarm.wait_ready = lambda **kw: True
+    e.swarm.render = render
+    e.swarm.interrupt = lambda other_sessions=True: other_sessions or stop.set()     # only this app's own render
     with tempfile.TemporaryDirectory() as d:
-        eng, job = FakeEngine(), FakeJob(d)
-        job.cancel.set()
+        old, engine.APP_DATA = engine.APP_DATA, Path(d)
         try:
-            pipeline.run(eng, job, _template(), {}, "x", 1, "klein")
-        except pipeline.Cancelled:
-            assert len(eng.swarm.calls) == 1, "only the master may have been drawn"
-        else:
-            raise AssertionError("cancel must stop the run")
+            tpl = Path(d, "t.png")
+            _template().save(tpl)
+            e.settings = dict(e.settings, template_path=str(tpl))
+            job = e.start_job({"design": "x", "output_dir": str(Path(d, "out"))})
+            assert started.wait(20)
+            e.cancel_job()
+            t0 = time.monotonic()
+            while job.state == "running" and time.monotonic() - t0 < 25:
+                time.sleep(0.05)
+            assert stop.is_set(), "cancel must interrupt this app's own running render, and no other"
+            assert (job.state, len(calls)) == ("cancelled", 1), (job.state, job.error, len(calls))
+            assert not Path(d, "out").exists(), "a cancelled run writes nothing"
+        finally:
+            engine.APP_DATA = old
 
 
 def test_when_every_attempt_fails_the_gate_the_closest_one_is_kept():
@@ -354,7 +442,8 @@ def test_when_every_attempt_fails_the_gate_the_closest_one_is_kept():
                 return _blob((w, h), c, (w // 5, h // 5, w * 4 // 5, h * 4 // 5))
             return super().render(prompt, w, h, model, steps, cfg, seed, negative, images, controlnet, **kw)
 
-    real_check = pipeline.check
+    real_check, real_order = pipeline.check, pipeline.ORDER
+    pipeline.ORDER = ["bodyref", "bigbod1"]                          # the piece under test and its reference
     pipeline.check = lambda sprite, raw=None, ref=None, min_sim=0.0, max_aspect=0.0: (
         "colours differ from the reference" if min_sim == 0.70 else real_check(sprite, raw, ref, min_sim, max_aspect))
     try:
@@ -362,8 +451,9 @@ def test_when_every_attempt_fails_the_gate_the_closest_one_is_kept():
             eng, job = FakeEngine(), FakeJob(d)
             eng.swarm = Scripted()
             canvas, _ = pipeline.run(eng, job, _template(), {}, "x", 3, "klein")
+            assert "bigbod1" in job.rejects
     finally:
-        pipeline.check = real_check
+        pipeline.check, pipeline.ORDER = real_check, real_order
     x, y, w, h = pipeline.BY_PART["bigbod1"]["rect"]
     px = np.asarray(canvas)[y:y + h, x:x + w]
     rgb = px[px[..., 3] == 255][:, :3].astype(int)
