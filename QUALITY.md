@@ -3,7 +3,7 @@
 How good the current version really is, scored 1-5 from things run or seen. Re-assess at every release.
 
 Version: 0.11.0
-Commit: de19ad6a54f4
+Commit: 738e3ae1797e
 Date: 2026-12-22
 Assessor: owner session, from this pass's runs (offline suite, `--make` against a SwarmUI stand-in on a real
 socket, `--check`, wrong calls through START.bat), not from reading the code. Not released yet.
