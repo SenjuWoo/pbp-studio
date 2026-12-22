@@ -12,7 +12,7 @@ Bar: a local web front end for a Stable Diffusion backend (SwarmUI's own UI); fl
 
 | Dimension | Score | Evidence |
 |---|---|---|
-| Offline correctness | 4 | cmd: `.venv\Scripts\python.exe -m pytest` 47 passed in 31 s: one full `--make` run over HTTP paints every box, export, settings migration, server guard, cancel, repo contract. Each new guard was seen to fail with its code broken. No GPU run in this pass. |
+| Offline correctness | 4 | cmd: `.venv\Scripts\python.exe -m pytest` 48 passed in 28 s: one full `--make` run over HTTP paints every box, export, settings migration, server guard, cancel, repo contract. Each new guard was seen to fail with its code broken. No GPU run in this pass. |
 | Generation quality | 3 | file: last measured on four test characters and 37 Workshop atlases (README, docs/TUNING.md). Not re-run in this pass (needs SwarmUI and the GPU models). Not checked in game. |
 | Local API security | 4 | run: guard suite on a live server: foreign Host and cross-site Origin refused, traversal blocked, folder-only open, install confined to `data/pbplocal`. |
 | Responsiveness | 4 | run: `/api/status` with SwarmUI stopped answers in about 1.1 s on a live server (was 10-20 s); the guard suite asserts under 8 s. |

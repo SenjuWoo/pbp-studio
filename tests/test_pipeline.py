@@ -427,6 +427,34 @@ def test_cancel_stops_the_running_render_and_never_starts_another():
             engine.APP_DATA = old
 
 
+def test_a_cancel_between_renders_starts_no_further_one():
+    """The interrupt can miss: nothing is drawing, the picture still arrives, or it fails as an ordinary error."""
+    def attempt(render_no, fails=False):
+        with tempfile.TemporaryDirectory() as d:
+            eng, job = FakeEngine(), FakeJob(d)
+            draw, calls = eng.swarm.render, eng.swarm.calls
+
+            def render(*a, **kw):
+                img = draw(*a, **kw)
+                if len(calls) == render_no:
+                    job.cancel.set()
+                    if fails:
+                        raise RuntimeError("Generation was interrupted")
+                return img
+
+            eng.swarm.render = render
+            try:
+                pipeline.run(eng, job, _template(), {}, "x", 1, "klein")
+            except pipeline.Cancelled:
+                return len(calls), job.current
+            raise AssertionError(f"a cancel during render {render_no} must stop the run")
+
+    assert pipeline.ORDER[:3] == ["helm5", "helm4", "helm"] and "helm" in pipeline.TURN_TARGET
+    assert attempt(1) == (1, ""), "after the master: no piece may be started"
+    assert attempt(2, fails=True) == (2, "helm5"), "a failed try must not be drawn again"
+    assert attempt(4) == (4, "helm"), "no further candidate for a turned head"
+
+
 def test_when_every_attempt_fails_the_gate_the_closest_one_is_kept():
     """After 3 rejects the try closest to the torso reference (red) wins, not the first (blue)."""
     colors = [(30, 60, 200), (200, 40, 40), (30, 160, 60)]           # attempts 0, 1, 2 of bigbod1
