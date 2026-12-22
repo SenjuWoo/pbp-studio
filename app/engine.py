@@ -499,8 +499,6 @@ class Engine:
         backend = params.get("backend") or self.settings.get("backend") or "klein"
         if backend not in pipeline.BACKENDS:
             raise ValueError(f"unknown backend {backend!r}; pick one of: {', '.join(pipeline.BACKENDS)}")
-        if params.get("master_png") and not Path(params["master_png"]).is_file():
-            raise ValueError(f"master image not found: {params['master_png']}")
         with self._job_lock:
             if self.job and self.job.state in ("queued", "running"):
                 raise RuntimeError("A job is already running")

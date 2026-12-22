@@ -192,6 +192,8 @@ def run_make(args):
                   master_png=os.path.abspath(args.master) if args.master else "", seed=args.seed or 0,
                   output_dir=os.path.abspath(out))
     try:
+        if params["master_png"] and not os.path.isfile(params["master_png"]):
+            raise ValueError(f"master image not found: {params['master_png']}")
         job = eng.start_job(params)
     except ValueError as e:
         if args.json:
@@ -448,9 +450,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(save_master(body.get("data", "")))
             if parsed.path == "/api/job":
                 if body.get("master_png"):  # a page may only name a master the app saved itself
-                    body = dict(body, master_png=contained(body["master_png"], allowed_roots()) or "")
-                    if not body["master_png"]:
+                    safe = contained(body["master_png"], allowed_roots())
+                    if not safe or not os.path.isfile(safe):
                         raise ValueError("master image must be one uploaded through the app")
+                    body = dict(body, master_png=safe)
                 job = engine.start_job(body)
                 return self._json({"ok": True, "id": job.id})
             if parsed.path == "/api/cancel":
