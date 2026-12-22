@@ -447,6 +447,10 @@ class Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/master":
                 return self._json(save_master(body.get("data", "")))
             if parsed.path == "/api/job":
+                if body.get("master_png"):  # a page may only name a master the app saved itself
+                    body = dict(body, master_png=contained(body["master_png"], allowed_roots()) or "")
+                    if not body["master_png"]:
+                        raise ValueError("master image must be one uploaded through the app")
                 job = engine.start_job(body)
                 return self._json({"ok": True, "id": job.id})
             if parsed.path == "/api/cancel":
